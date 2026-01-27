@@ -13,7 +13,7 @@ import { getAuth } from './auth.js';
 
 export const createSalesforceClient = async (): Promise<AxiosInstance> => {
     const { accessToken, instanceUrl } = getAuth();
-
+    console.log('🔍 DEBUG - Conectando a Instance URL:', `"${instanceUrl}"`);
     const client = axios.create({
         baseURL: instanceUrl,
         headers: {

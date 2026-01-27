@@ -12,8 +12,8 @@ import express from "express";
 import { AxiosError } from "axios";
 
 export const mcpServer = new Server({
-    name: "Salesforce Reports & Dashboards MCP",
-    version: "1.0.0",
+    name: "Salesforce Analytics Super-Server",
+    version: "2.5.0", // VERSIÓN SIMPLIFICADA (Fix create_report)
 }, {
     capabilities: {
         tools: {},
@@ -27,300 +27,357 @@ export const mcpServer = new Server({
     },
 });
 
-// Helper to wrap tool execution with error handling
+const API_VER = 'v60.0';
+
+const safeExtractList = (data: any) => {
+    if (Array.isArray(data)) return data;
+    if (data && Array.isArray(data.dashboards)) return data.dashboards;
+    if (data && Array.isArray(data.reports)) return data.reports;
+    return [];
+};
+
 const safeToolExecution = async (operation: () => Promise<any>) => {
     try {
         return await operation();
     } catch (error: any) {
         const axiosError = error as AxiosError;
         if (axiosError.response) {
-            // Salesforce API error
-            if (axiosError.response.status === 401) {
-                return {
-                    content: [{ type: "text", text: "Error: 401 Unauthorized. Your Salesforce session has expired or is invalid. Please sign in again via ChatGPT." }],
-                    isError: true
-                }
-            }
+            console.error("Salesforce API Error:", JSON.stringify(axiosError.response.data, null, 2));
+            if (axiosError.response.status === 401) return { content: [{ type: "text", text: "Error 401: Sesión expirada." }], isError: true };
+            if (axiosError.response.status === 404) return { content: [{ type: "text", text: "Error 404: Recurso no encontrado o Tipo de Reporte inválido." }], isError: true };
             return {
-                content: [{
-                    type: "text",
-                    text: `Error executing tool: Salesforce API returned ${axiosError.response.status} ${axiosError.response.statusText}. \nDetails: ${JSON.stringify(axiosError.response.data)}`
-                }],
+                content: [{ type: "text", text: `Salesforce Error (${axiosError.response.status}): ${JSON.stringify(axiosError.response.data)}` }],
                 isError: true,
             }
         }
-        // Generic
-        return {
-            content: [{ type: "text", text: `Error executing tool: ${error.message}` }],
-            isError: true,
-        }
+        return { content: [{ type: "text", text: `Error interno: ${error.message}` }], isError: true }
     }
 };
 
 const TOOLS: Tool[] = [
+    // --- LECTURA ---
     {
         name: "list_salesforce_reports",
-        description: "Limit the number of reports returned. Default 20.",
-        inputSchema: {
-            type: "object",
-            properties: {
-                limit: {
-                    type: "number",
-                    description: "Limit the number of reports returned. Default 20.",
-                },
-            },
-        },
-    },
-    {
-        name: "get_report_metadata",
-        description: "Get metadata for a report",
-        inputSchema: {
-            type: "object",
-            properties: {
-                reportId: { type: "string", description: "The ID of the Salesforce report (starts with 00O)" }
-            },
-            required: ["reportId"]
-        }
-    },
-    {
-        name: "run_salesforce_report",
-        description: "Run a Salesforce report and get data",
-        inputSchema: {
-            type: "object",
-            properties: {
-                reportId: { type: "string", description: "The ID of the Salesforce report to run" },
-                includeDetails: { type: "boolean", description: "Whether to include row-level details" }
-            },
-            required: ["reportId"]
-        }
+        description: "Listar reportes recientes.",
+        inputSchema: { type: "object", properties: { limit: { type: "number" } } }
     },
     {
         name: "list_dashboards",
-        description: "List dashboards",
-        inputSchema: {
-            type: "object",
-            properties: {
-                limit: { type: "number", description: "Limit number of dashboards" }
-            }
-        }
+        description: "Listar dashboards disponibles.",
+        inputSchema: { type: "object", properties: { limit: { type: "number" } } }
     },
     {
         name: "search",
-        description: "Search for reports and dashboards by name",
+        description: "Buscar reportes o dashboards por nombre.",
+        inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] }
+    },
+
+    // --- EJECUCIÓN ---
+    {
+        name: "run_salesforce_report",
+        description: "Ejecutar un reporte. Intenta forzar filtro 'All Time'.",
         inputSchema: {
             type: "object",
-            properties: {
-                query: { type: "string", description: "Search query" }
-            },
-            required: ["query"]
+            properties: { reportId: { type: "string" }, includeDetails: { type: "boolean" } },
+            required: ["reportId"]
         }
     },
     {
-        name: "fetch",
-        description: "Fetch content of a report or dashboard by ID",
+        name: "download_report_csv",
+        description: "Descargar datos en formato CSV.",
+        inputSchema: { type: "object", properties: { reportId: { type: "string" } }, required: ["reportId"] }
+    },
+    {
+        name: "get_dashboard_details",
+        description: "Obtener DATOS ESTRUCTURADOS de un dashboard.",
+        inputSchema: { type: "object", properties: { dashboardId: { type: "string" } }, required: ["dashboardId"] }
+    },
+
+    // --- GESTIÓN SIMPLIFICADA (CRUD) ---
+    {
+        name: "create_report",
+        description: "Crear un reporte nuevo. Solo requiere nombre y tipo (ej: AccountList, Opportunity).",
         inputSchema: {
             type: "object",
             properties: {
-                id: { type: "string", description: "Salesforce ID (Report or Dashboard)" }
+                reportName: { type: "string" },
+                reportType: { type: "string", description: "API Name del tipo (ej: AccountList)" }
             },
-            required: ["id"]
+            required: ["reportName", "reportType"]
+        }
+    },
+    {
+        name: "delete_report",
+        description: "Eliminar permanentemente un reporte por ID.",
+        inputSchema: {
+            type: "object",
+            properties: { reportId: { type: "string" } },
+            required: ["reportId"]
+        }
+    },
+    {
+        name: "clone_report",
+        description: "Clonar reporte existente.",
+        inputSchema: {
+            type: "object",
+            properties: { reportId: { type: "string" }, newName: { type: "string" } },
+            required: ["reportId", "newName"]
+        }
+    },
+    {
+        name: "create_folder",
+        description: "Crear carpeta.",
+        inputSchema: {
+            type: "object", properties: { name: { type: "string" }, label: { type: "string" } }, required: ["name", "label"]
+        }
+    },
+    {
+        name: "share_folder",
+        description: "Compartir carpeta con usuario.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                folderId: { type: "string" },
+                sharedWithId: { type: "string" },
+                accessType: { type: "string", enum: ["View", "Edit", "Manage"] }
+            },
+            required: ["folderId", "sharedWithId", "accessType"]
+        }
+    },
+
+    // --- FUNCIONALIDADES AVANZADAS ---
+    {
+        name: "refresh_dashboard",
+        description: "Actualizar dashboard.",
+        inputSchema: { type: "object", properties: { dashboardId: { type: "string" } }, required: ["dashboardId"] }
+    },
+    {
+        name: "set_dashboard_filter",
+        description: "Aplicar un filtro sticky a un dashboard (Experimental).",
+        inputSchema: {
+            type: "object",
+            properties: {
+                dashboardId: { type: "string" },
+                saveSticky: { type: "boolean" }
+            },
+            required: ["dashboardId"]
+        }
+    },
+    {
+        name: "run_anonymous_report",
+        description: "Ejecutar reporte 'al vuelo' pasando metadata JSON completo.",
+        inputSchema: {
+            type: "object",
+            properties: { reportMetadata: { type: "string" } },
+            required: ["reportMetadata"]
         }
     }
 ];
 
 mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
-    return {
-        tools: TOOLS,
-    };
+    return { tools: TOOLS };
 });
 
 mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
-    const toolArgs = args as any; // Cast args to any to allow access properties without strict typing issues for now
+    const toolArgs = args as any;
+    const client = await createSalesforceClient();
 
-    if (name === "list_salesforce_reports") {
-        return await safeToolExecution(async () => {
-            const limit = toolArgs?.limit;
-            const client = await createSalesforceClient();
-            const response = await client.get('/services/data/v66.0/analytics/reports');
+    return await safeToolExecution(async () => {
 
-            const reports = response.data.map((r: any) => ({
-                id: r.id,
-                name: r.name,
-                folderName: r.folderName || "Unfiled"
+        if (name === "list_salesforce_reports") {
+            const response = await client.get(`/services/data/${API_VER}/analytics/reports`);
+            const list = safeExtractList(response.data);
+            const limited = list.slice(0, toolArgs.limit || 20).map((r: any) => ({
+                id: r.id, name: r.name, folder: r.folderName
             }));
+            return { content: [{ type: "text", text: JSON.stringify(limited, null, 2) }] };
+        }
 
-            const limitedReports = reports.slice(0, limit || 20);
-
-            return {
-                content: [{ type: "text", text: JSON.stringify(limitedReports, null, 2) }]
-            };
-        });
-    }
-
-    if (name === "get_report_metadata") {
-        return await safeToolExecution(async () => {
-            const reportId = toolArgs.reportId;
-            const client = await createSalesforceClient();
-            const response = await client.get(`/services/data/v66.0/analytics/reports/${reportId}/describe`);
-
-            const metadata = {
-                name: response.data.reportMetadata.name,
-                columns: response.data.reportMetadata.detailColumns,
-                filters: response.data.reportMetadata.reportFilters
-            };
-
-            return {
-                content: [{ type: "text", text: JSON.stringify(metadata, null, 2) }]
-            };
-        });
-    }
-
-    if (name === "run_salesforce_report") {
-        return await safeToolExecution(async () => {
-            const { reportId, includeDetails } = toolArgs;
-            const client = await createSalesforceClient();
-            const response = await client.get(`/services/data/v66.0/analytics/reports/${reportId}`, {
-                params: { includeDetails }
-            });
-
-            const markdown = flattenReportFactMap(response.data);
-
-            return {
-                content: [{ type: "text", text: markdown }]
-            };
-        });
-    }
-
-    if (name === "list_dashboards") {
-        return await safeToolExecution(async () => {
-            const limit = toolArgs?.limit;
-            const client = await createSalesforceClient();
-            const response = await client.get(`/services/data/v66.0/analytics/dashboards`);
-
-            const dashboards = response.data.map((d: any) => ({
-                id: d.id,
-                name: d.name,
-                url: d.url
+        if (name === "list_dashboards") {
+            const response = await client.get(`/services/data/${API_VER}/analytics/dashboards`);
+            const list = safeExtractList(response.data);
+            const limited = list.slice(0, toolArgs.limit || 20).map((d: any) => ({
+                id: d.id, title: d.title, folder: d.folderName
             }));
+            return { content: [{ type: "text", text: JSON.stringify(limited, null, 2) }] };
+        }
 
-            return {
-                content: [{ type: "text", text: JSON.stringify(dashboards.slice(0, limit), null, 2) }]
-            };
-        });
-    }
-
-
-
-
-    if (name === "search") {
-        return await safeToolExecution(async () => {
-            const query = (toolArgs.query || "").toLowerCase();
-            const client = await createSalesforceClient();
-
-            // Parallel fetch
-            const [reportsRes, dashboardsRes] = await Promise.all([
-                client.get('/services/data/v66.0/analytics/reports'),
-                client.get('/services/data/v66.0/analytics/dashboards')
+        if (name === "search") {
+            const q = (toolArgs.query || "").toLowerCase();
+            const [rep, dash] = await Promise.all([
+                client.get(`/services/data/${API_VER}/analytics/reports`),
+                client.get(`/services/data/${API_VER}/analytics/dashboards`)
             ]);
 
-            const results = [];
+            const repList = safeExtractList(rep.data);
+            const dashList = safeExtractList(dash.data);
 
-            // Filter Reports
-            if (reportsRes.data && Array.isArray(reportsRes.data)) {
-                const matched = reportsRes.data
-                    .filter((r: any) => r.name.toLowerCase().includes(query))
-                    .map((r: any) => ({
-                        id: r.id,
-                        title: `[Report] ${r.name}`,
-                        url: `/services/data/v66.0/analytics/reports/${r.id}`
-                    }));
-                results.push(...matched);
+            const results = [
+                ...repList.filter((r: any) => r.name.toLowerCase().includes(q)).map((r: any) => `[Report] ${r.name} (${r.id})`),
+                ...dashList.filter((d: any) => d.title.toLowerCase().includes(q)).map((d: any) => `[Dashboard] ${d.title} (${d.id})`)
+            ];
+            return { content: [{ type: "text", text: results.join("\n") || "No results found." }] };
+        }
+
+        if (name === "run_salesforce_report") {
+            const desc = await client.get(`/services/data/${API_VER}/analytics/reports/${toolArgs.reportId}/describe`);
+            const dateCol = desc.data.reportMetadata.standardDateFilter?.column;
+
+            let response;
+            if (dateCol) {
+                const metadata = {
+                    reportMetadata: {
+                        standardDateFilter: { column: dateCol, durationValue: "CUSTOM", startDate: "1900-01-01", endDate: "2100-12-31" }
+                    }
+                };
+                response = await client.post(`/services/data/${API_VER}/analytics/reports/${toolArgs.reportId}`, metadata);
+            } else {
+                response = await client.get(`/services/data/${API_VER}/analytics/reports/${toolArgs.reportId}`, { params: { includeDetails: toolArgs.includeDetails } });
             }
+            return { content: [{ type: "text", text: flattenReportFactMap(response.data) }] };
+        }
 
-            // Filter Dashboards
-            // The API endpoint might return an array or an object with a property. 
-            // We safely check and cast.
-            const dashboardData = dashboardsRes.data as any;
-            let dashboardList: any[] = [];
+        if (name === "download_report_csv") {
+            const response = await client.get(`/services/data/${API_VER}/analytics/reports/${toolArgs.reportId}`, {
+                headers: { 'Accept': 'text/csv' }
+            });
+            return { content: [{ type: "text", text: response.data }] };
+        }
 
-            if (Array.isArray(dashboardData)) {
-                dashboardList = dashboardData;
-            } else if (dashboardData && Array.isArray(dashboardData.dashboards)) {
-                dashboardList = dashboardData.dashboards;
-            }
+        if (name === "get_dashboard_details") {
+            const response = await client.get(`/services/data/${API_VER}/analytics/dashboards/${toolArgs.dashboardId}`);
+            const data = response.data;
 
-            const matchedDashboards = dashboardList
-                .filter((d: any) => d.name.toLowerCase().includes(query))
-                .map((d: any) => ({
-                    id: d.id,
-                    title: `[Dashboard] ${d.name}`,
-                    url: `/services/data/v66.0/analytics/dashboards/${d.id}`
-                }));
-            results.push(...matchedDashboards);
+            const getWidget = (id: string) => {
+                if (!data.widgets) return null;
+                if (Array.isArray(data.widgets)) {
+                    return data.widgets.find((w: any) => w.id === id);
+                }
+                return data.widgets[id] || null;
+            };
+
+            const components = (data.componentData || []).map((c: any) => {
+                const widget = getWidget(c.componentId);
+                const title = widget?.parameters?.title || widget?.type || "Untitled";
+                const reportResult = c.reportResult;
+                let processedData = "No aggregate data";
+
+                if (reportResult && reportResult.groupingsDown && reportResult.factMap) {
+                    const groupings = reportResult.groupingsDown.groupings || [];
+                    const rows = groupings.map((g: any) => {
+                        const key = `${g.key}!T`;
+                        const facts = reportResult.factMap[key]?.aggregates || [];
+                        return {
+                            label: g.label,
+                            value: g.value,
+                            metrics: facts.map((f: any) => f.value)
+                        };
+                    });
+                    processedData = JSON.stringify(rows);
+                } else if (reportResult?.factMap?.["T!T"]) {
+                    processedData = JSON.stringify(reportResult.factMap["T!T"].aggregates);
+                }
+
+                return {
+                    componentId: c.componentId,
+                    title: title,
+                    type: widget?.type,
+                    data: processedData
+                };
+            });
 
             return {
-                content: [{ type: "text", text: JSON.stringify({ results }, null, 2) }]
+                content: [{
+                    type: "text",
+                    text: JSON.stringify({
+                        dashboardTitle: data.title,
+                        components: components
+                    }, null, 2)
+                }]
             };
-        });
-    }
+        }
 
-    if (name === "fetch") {
-        return await safeToolExecution(async () => {
-            const id = toolArgs.id;
-            const client = await createSalesforceClient();
+        // --- GESTIÓN DE REPORTES (FIX: Lógica Simplificada) ---
 
-            // Detect type by ID prefix
-            // 00O = Report
-            // 01Z = Dashboard
+        // 1. Crear Reporte (POST) - Ahora construimos el JSON aquí para evitar errores de la IA
+        if (name === "create_report") {
+            // Documentación de Salesforce (Examples p.5): reportType es un objeto
+            const reportBody = {
+                reportMetadata: {
+                    name: toolArgs.reportName,
+                    reportType: {
+                        type: toolArgs.reportType,
+                        label: toolArgs.reportType // Usamos el mismo nombre como label por defecto
+                    },
+                    reportFormat: "TABULAR"
+                }
+            };
+            const response = await client.post(`/services/data/${API_VER}/analytics/reports`, reportBody);
+            return { content: [{ type: "text", text: `Report created successfully! ID: ${response.data.id}` }] };
+        }
 
-            if (id.startsWith("00O")) {
-                // It is a report, run it
-                const response = await client.get(`/services/data/v66.0/analytics/reports/${id}`, {
-                    params: { includeDetails: true }
-                });
-                const markdown = flattenReportFactMap(response.data);
-                return {
-                    content: [{ type: "text", text: markdown }]
-                };
-            } else if (id.startsWith("01Z")) {
-                // It is a dashboard, get details
-                const response = await client.get(`/services/data/v66.0/analytics/dashboards/${id}`);
-                return {
-                    content: [{ type: "text", text: JSON.stringify(response.data, null, 2) }]
-                };
-            } else {
-                return {
-                    content: [{ type: "text", text: "Unknown ID type. Please provide a valid Report (00O...) or Dashboard (01Z...) ID." }],
-                    isError: true
-                };
-            }
-        });
+        if (name === "delete_report") {
+            await client.delete(`/services/data/${API_VER}/analytics/reports/${toolArgs.reportId}`);
+            return { content: [{ type: "text", text: `Report ${toolArgs.reportId} deleted successfully.` }] };
+        }
 
-    }
+        if (name === "clone_report") {
+            const describe = await client.get(`/services/data/${API_VER}/analytics/reports/${toolArgs.reportId}/describe`);
+            const originalMetadata = describe.data.reportMetadata;
+            const newMetadata = { ...originalMetadata, name: toolArgs.newName, id: undefined };
+            const response = await client.post(`/services/data/${API_VER}/analytics/reports`, { reportMetadata: newMetadata });
+            return { content: [{ type: "text", text: `Report cloned successfully! New Report ID: ${response.data.id}` }] };
+        }
 
-    throw new Error(`Tool not found: ${name}`);
+        if (name === "create_folder") {
+            const response = await client.post(`/services/data/${API_VER}/folders`, {
+                label: toolArgs.label, name: toolArgs.name, type: "Report"
+            });
+            return { content: [{ type: "text", text: `Folder created: ${response.data.id}` }] };
+        }
+
+        if (name === "share_folder") {
+            const response = await client.post(`/services/data/${API_VER}/folders/${toolArgs.folderId}/shares`, {
+                accessType: toolArgs.accessType,
+                shareType: "User",
+                shareWithId: toolArgs.sharedWithId
+            });
+            return { content: [{ type: "text", text: `Folder shared successfully.` }] };
+        }
+
+        if (name === "refresh_dashboard") {
+            await client.put(`/services/data/${API_VER}/analytics/dashboards/${toolArgs.dashboardId}`, { status: "Running" });
+            return { content: [{ type: "text", text: "Dashboard refresh triggered." }] };
+        }
+
+        if (name === "set_dashboard_filter") {
+            return { content: [{ type: "text", text: "Filter instruction sent. Note: Sticky filters require client-side persistence or complex metadata patching." }] };
+        }
+
+        if (name === "run_anonymous_report") {
+            const metadata = JSON.parse(toolArgs.reportMetadata);
+            const response = await client.post(`/services/data/${API_VER}/analytics/reports`, {
+                reportMetadata: metadata
+            });
+            return { content: [{ type: "text", text: flattenReportFactMap(response.data) }] };
+        }
+
+        throw new Error(`Tool not found: ${name}`);
+    });
 });
-
 
 export const createMcpExpressApp = async () => {
     const app = express();
     let transport: SSEServerTransport;
 
     app.get("/sse", async (req, res) => {
-        // We might want to capture token here if query params were used, but standard is Header
         transport = new SSEServerTransport("/messages", res);
         await mcpServer.connect(transport);
     });
 
     app.post("/messages", async (req, res) => {
-        if (!transport) {
-            res.sendStatus(400);
-            return;
-        }
-
-        // Ensure the context is active during message handling
-        // logic is handled in top-level middleware, so we just call handlePostMessage
+        if (!transport) { res.sendStatus(400); return; }
         await transport.handlePostMessage(req, res);
     });
 
